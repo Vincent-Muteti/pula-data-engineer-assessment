@@ -1,11 +1,13 @@
 
 from pathlib import Path
+import subprocess
+import sys
 
 import duckdb
 
 
 # --------------------------------------------------
-# 1. PROJECT PATHS
+# PROJECT PATHS
 # --------------------------------------------------
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
@@ -16,31 +18,35 @@ DATABASE_PATH = (
     PROJECT_ROOT / "data" / "processed" / "pula.duckdb"
 )
 
+QUALITY_SCRIPT = (
+    PROJECT_ROOT / "src" / "quality" / "run_checks.py"
+)
+
 
 # --------------------------------------------------
-# 2. HELPER FUNCTION
+# HELPER FUNCTION
 # --------------------------------------------------
 
 def fetch_scalar(connection, query):
-    """Execute a query and safely return its first value."""
+    """Safely retrieve the first value returned by a query."""
 
     result = connection.execute(query).fetchone()
 
     if result is None:
-        raise RuntimeError("Query returned no rows.")
+        raise RuntimeError("Database query returned no results.")
 
     return result[0]
 
 
 # --------------------------------------------------
-# 3. DATABASE BUILD FUNCTION
+# BUILD DATABASE
 # --------------------------------------------------
 
 def build_database():
 
     if not RAW_CSV.exists():
         raise FileNotFoundError(
-            f"Raw dataset not found: {RAW_CSV}"
+            f"Raw crop production file not found: {RAW_CSV}"
         )
 
     DATABASE_PATH.parent.mkdir(
@@ -54,15 +60,13 @@ def build_database():
 
         connection.execute("BEGIN TRANSACTION")
 
-        # ------------------------------------------
-        # RAW LAYER
-        # Preserve source values as text.
-        # ------------------------------------------
+        # --------------------------------------------------
+        # RAW DATA LAYER
+        # --------------------------------------------------
 
         connection.execute(
             """
             CREATE OR REPLACE TABLE raw_crop_production AS
-
             SELECT *
             FROM read_csv(
                 ?,
@@ -78,10 +82,9 @@ def build_database():
             "SELECT COUNT(*) FROM raw_crop_production"
         )
 
-        # ------------------------------------------
-        # CLEAN LAYER
-        # Standardize text and convert data types.
-        # ------------------------------------------
+        # --------------------------------------------------
+        # CLEAN DATA LAYER
+        # --------------------------------------------------
 
         connection.execute(
             """
@@ -89,21 +92,11 @@ def build_database():
 
             SELECT
                 UPPER(TRIM(State_Name)) AS state_name,
-
                 UPPER(TRIM(District_Name)) AS district_name,
-
-                TRY_CAST(
-                    TRIM(Crop_Year) AS INTEGER
-                ) AS crop_year,
-
+                TRY_CAST(Crop_Year AS INTEGER) AS crop_year,
                 UPPER(TRIM(Season)) AS season,
-
                 UPPER(TRIM(Crop)) AS crop,
-
-                TRY_CAST(
-                    TRIM(Area) AS DOUBLE
-                ) AS area_hectares,
-
+                TRY_CAST(Area AS DOUBLE) AS area_hectares,
                 TRY_CAST(
                     NULLIF(TRIM(Production), '')
                     AS DOUBLE
@@ -113,13 +106,13 @@ def build_database():
             """
         )
 
-        
-        
         # --------------------------------------------------
         # LOOKUP TABLE: STATES
         # --------------------------------------------------
 
-        connection.execute("DROP TABLE IF EXISTS dim_state")
+        connection.execute(
+            "DROP TABLE IF EXISTS dim_state"
+        )
 
         connection.execute(
             """
@@ -133,9 +126,13 @@ def build_database():
         connection.execute(
             """
             INSERT INTO dim_state
+
             SELECT
-                ROW_NUMBER() OVER (ORDER BY state_name) AS state_id,
+                ROW_NUMBER() OVER (
+                    ORDER BY state_name
+                ) AS state_id,
                 state_name
+
             FROM (
                 SELECT DISTINCT state_name
                 FROM clean_crop_production
@@ -143,10 +140,9 @@ def build_database():
             """
         )
 
-
-        # ------------------------------------------
+        # --------------------------------------------------
         # LOOKUP TABLE: DISTRICTS
-        # ------------------------------------------
+        # --------------------------------------------------
 
         connection.execute(
             """
@@ -156,7 +152,6 @@ def build_database():
                 ROW_NUMBER() OVER (
                     ORDER BY state_name, district_name
                 ) AS district_id,
-
                 state_name,
                 district_name
 
@@ -164,15 +159,14 @@ def build_database():
                 SELECT DISTINCT
                     state_name,
                     district_name
-
                 FROM clean_crop_production
             )
             """
         )
 
-        # ------------------------------------------
+        # --------------------------------------------------
         # LOOKUP TABLE: CROPS
-        # ------------------------------------------
+        # --------------------------------------------------
 
         connection.execute(
             """
@@ -182,7 +176,6 @@ def build_database():
                 ROW_NUMBER() OVER (
                     ORDER BY crop
                 ) AS crop_id,
-
                 crop
 
             FROM (
@@ -192,9 +185,9 @@ def build_database():
             """
         )
 
-        # ------------------------------------------
+        # --------------------------------------------------
         # LOOKUP TABLE: SEASONS
-        # ------------------------------------------
+        # --------------------------------------------------
 
         connection.execute(
             """
@@ -204,7 +197,6 @@ def build_database():
                 ROW_NUMBER() OVER (
                     ORDER BY season
                 ) AS season_id,
-
                 season
 
             FROM (
@@ -214,10 +206,9 @@ def build_database():
             """
         )
 
-        # ------------------------------------------
+        # --------------------------------------------------
         # FACT TABLE
-        # Enforce the composite primary key.
-        # ------------------------------------------
+        # --------------------------------------------------
 
         connection.execute(
             "DROP TABLE IF EXISTS fact_crop_yield"
@@ -227,20 +218,19 @@ def build_database():
             """
             CREATE TABLE fact_crop_yield (
 
-                state_name VARCHAR NOT NULL,
-                district_name VARCHAR NOT NULL,
-                crop_year INTEGER NOT NULL,
-                season VARCHAR NOT NULL,
-                crop VARCHAR NOT NULL,
+                state_name VARCHAR,
+                district_name VARCHAR,
+                crop_year INTEGER,
+                season VARCHAR,
+                crop VARCHAR,
 
-                state_id BIGINT NOT NULL,
-                district_id BIGINT NOT NULL,
-                crop_id BIGINT NOT NULL,
-                season_id BIGINT NOT NULL,
+                state_id BIGINT,
+                district_id BIGINT,
+                crop_id BIGINT,
+                season_id BIGINT,
 
                 area_hectares DOUBLE,
                 production_tonnes DOUBLE,
-
                 yield_tonnes_per_hectare DOUBLE,
 
                 production_missing BOOLEAN,
@@ -257,16 +247,11 @@ def build_database():
             """
         )
 
-        # ------------------------------------------
-        # LOAD FACT TABLE
-        # ------------------------------------------
-
         connection.execute(
             """
             INSERT INTO fact_crop_yield
 
             SELECT
-
                 c.state_name,
                 c.district_name,
                 c.crop_year,
@@ -284,10 +269,7 @@ def build_database():
                 CASE
                     WHEN c.production_tonnes IS NOT NULL
                          AND c.area_hectares > 0
-
-                    THEN
-                        c.production_tonnes / c.area_hectares
-
+                    THEN c.production_tonnes / c.area_hectares
                     ELSE NULL
                 END AS yield_tonnes_per_hectare,
 
@@ -301,24 +283,24 @@ def build_database():
 
             FROM clean_crop_production c
 
-            JOIN dim_state s
+            INNER JOIN dim_state s
                 ON c.state_name = s.state_name
 
-            JOIN dim_district d
+            INNER JOIN dim_district d
                 ON c.state_name = d.state_name
                 AND c.district_name = d.district_name
 
-            JOIN dim_crop cr
+            INNER JOIN dim_crop cr
                 ON c.crop = cr.crop
 
-            JOIN dim_season se
+            INNER JOIN dim_season se
                 ON c.season = se.season
             """
         )
 
-        # ------------------------------------------
-        # BUILD VERIFICATION
-        # ------------------------------------------
+        # --------------------------------------------------
+        # VALIDATION
+        # --------------------------------------------------
 
         fact_count = fetch_scalar(
             connection,
@@ -336,25 +318,76 @@ def build_database():
                     crop_year,
                     season,
                     crop
-
                 FROM fact_crop_yield
-
                 GROUP BY ALL
-
                 HAVING COUNT(*) > 1
-            )
+            ) duplicates
             """
         )
 
-        # ------------------------------------------
-        # COMMIT TRANSACTION
-        # ------------------------------------------
+        state_count = fetch_scalar(
+            connection,
+            "SELECT COUNT(*) FROM dim_state"
+        )
+
+        district_count = fetch_scalar(
+            connection,
+            "SELECT COUNT(*) FROM dim_district"
+        )
+
+        crop_count = fetch_scalar(
+            connection,
+            "SELECT COUNT(*) FROM dim_crop"
+        )
+
+        season_count = fetch_scalar(
+            connection,
+            "SELECT COUNT(*) FROM dim_season"
+        )
+
+        yield_count = fetch_scalar(
+            connection,
+            """
+            SELECT COUNT(*)
+            FROM fact_crop_yield
+            WHERE yield_tonnes_per_hectare IS NOT NULL
+            """
+        )
+
+        missing_production_count = fetch_scalar(
+            connection,
+            """
+            SELECT COUNT(*)
+            FROM fact_crop_yield
+            WHERE production_missing = TRUE
+            """
+        )
+
+        zero_production_count = fetch_scalar(
+            connection,
+            """
+            SELECT COUNT(*)
+            FROM fact_crop_yield
+            WHERE zero_production = TRUE
+            """
+        )
+
+        if fact_count != raw_count:
+            raise RuntimeError(
+                f"Record count mismatch: raw={raw_count}, "
+                f"fact={fact_count}"
+            )
+
+        if duplicate_count > 0:
+            raise RuntimeError(
+                f"Found {duplicate_count} duplicate business keys."
+            )
 
         connection.execute("COMMIT")
 
-        # ------------------------------------------
-        # DISPLAY RESULTS
-        # ------------------------------------------
+        # --------------------------------------------------
+        # BUILD SUMMARY
+        # --------------------------------------------------
 
         print("\nDATABASE BUILD COMPLETED")
 
@@ -364,67 +397,33 @@ def build_database():
 
         print(f"Fact records: {fact_count:,}")
 
-        print(
-            f"Duplicate business keys: {duplicate_count:,}"
-        )
+        print(f"Duplicate business keys: {duplicate_count:,}")
 
         print("\nLOOKUP TABLE COUNTS")
 
-        lookup_tables = [
-            "dim_state",
-            "dim_district",
-            "dim_crop",
-            "dim_season"
-        ]
+        print(f"dim_state: {state_count:,}")
 
-        for table in lookup_tables:
+        print(f"dim_district: {district_count:,}")
 
-            count = fetch_scalar(
-                connection,
-                f"SELECT COUNT(*) FROM {table}"
-            )
+        print(f"dim_crop: {crop_count:,}")
 
-            print(f"{table}: {count:,}")
-
-        # ------------------------------------------
-        # YIELD AND PRODUCTION SUMMARY
-        # ------------------------------------------
+        print(f"dim_season: {season_count:,}")
 
         print("\nYIELD AND PRODUCTION SUMMARY")
 
-        summary = connection.execute(
-            """
-            SELECT
+        print(f"Total records: {fact_count:,}")
 
-                COUNT(*) AS total_records,
+        print(f"Records with yield: {yield_count:,}")
 
-                COUNT(yield_tonnes_per_hectare)
-                    AS records_with_yield,
+        print(
+            f"Missing production: "
+            f"{missing_production_count:,}"
+        )
 
-                COUNT(*) FILTER (
-                    WHERE production_missing
-                ) AS missing_production,
-
-                COUNT(*) FILTER (
-                    WHERE zero_production
-                ) AS zero_production_records
-
-            FROM fact_crop_yield
-            """
-        ).fetchone()
-
-        if summary is None:
-            raise RuntimeError(
-                "Could not retrieve database summary."
-            )
-
-        print(f"Total records: {summary[0]:,}")
-
-        print(f"Records with yield: {summary[1]:,}")
-
-        print(f"Missing production: {summary[2]:,}")
-
-        print(f"Zero production: {summary[3]:,}")
+        print(
+            f"Zero production: "
+            f"{zero_production_count:,}"
+        )
 
     except Exception:
 
@@ -438,8 +437,23 @@ def build_database():
 
 
 # --------------------------------------------------
-# 4. RUN PIPELINE
+# MAIN PIPELINE
 # --------------------------------------------------
 
 if __name__ == "__main__":
+
+    # First, rebuild the database.
     build_database()
+
+    # Then automatically execute Part B quality checks.
+    print("\nSTARTING AUTOMATED DATA QUALITY CHECKS...")
+
+    subprocess.run(
+        [
+            sys.executable,
+            str(QUALITY_SCRIPT)
+        ],
+        check=True
+    )
+
+    print("\nCOMPLETE PIPELINE EXECUTION SUCCESSFUL")
