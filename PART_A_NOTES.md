@@ -28,23 +28,25 @@ The original CSV is not manually modified.
 
 ## 4. Database model
 
-The database contains the following tables:
+The database is structured into raw, clean, dimension, and fact layers.
 
 | Table | Purpose |
 |---|---|
 | `raw_crop_production` | Preserves the original source records. |
-| `clean_crop_production` | Stores standardized and typed records. |
-| `dim_state` | State lookup table. |
-| `dim_district` | District lookup table linked to state. |
+| `clean_crop_production` | Standardizes text and converts fields to appropriate data types. |
+| `dim_state` | State lookup table with an enforced primary key. |
+| `dim_district` | Unique state–district combinations. |
 | `dim_crop` | Crop lookup table. |
 | `dim_season` | Season lookup table. |
-| `fact_crop_yield` | Analytical fact table containing crop production and yield measures. |
+| `fact_crop_yield` | Central analytical table containing crop production, area, and calculated yield. |
 
-The fact table uses a composite primary key consisting of:
+The `dim_state` table uses `state_id` as its primary key and enforces uniqueness and non-null constraints on `state_name`.
+
+The fact table enforces a composite primary key consisting of:
 
 `state_name, district_name, crop_year, season, crop`
 
-This identifies each district-level crop observation while accounting for district names that may occur in different states.
+This prevents duplicate business records for the same state, district, year, season, and crop.
 
 ## 5. Yield calculation and missing-value treatment
 

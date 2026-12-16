@@ -113,27 +113,36 @@ def build_database():
             """
         )
 
-        # ------------------------------------------
+        
+        
+        # --------------------------------------------------
         # LOOKUP TABLE: STATES
-        # ------------------------------------------
+        # --------------------------------------------------
+
+        connection.execute("DROP TABLE IF EXISTS dim_state")
 
         connection.execute(
             """
-            CREATE OR REPLACE TABLE dim_state AS
+            CREATE TABLE dim_state (
+                state_id BIGINT PRIMARY KEY,
+                state_name VARCHAR NOT NULL UNIQUE
+            )
+            """
+        )
 
+        connection.execute(
+            """
+            INSERT INTO dim_state
             SELECT
-                ROW_NUMBER() OVER (
-                    ORDER BY state_name
-                ) AS state_id,
-
+                ROW_NUMBER() OVER (ORDER BY state_name) AS state_id,
                 state_name
-
             FROM (
                 SELECT DISTINCT state_name
                 FROM clean_crop_production
             )
             """
         )
+
 
         # ------------------------------------------
         # LOOKUP TABLE: DISTRICTS
